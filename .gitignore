@@ -1,0 +1,7 @@
+# Never commit customer/source/test models or converted output.
+*.3mf
+*.stl
+*.gcode
+*.bgcode
+node_modules/
+.DS_Store
