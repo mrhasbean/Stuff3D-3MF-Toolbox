@@ -18,6 +18,7 @@ const sourceConfig={
   filament_mixed_sublayer_ratios:['','','','','','0.5,0.5'],
   filament_multi_colour:['#000000','#FFFFFF','#E24585','#FCE300','#0090DA','#519E57']
 };
+function solidConfig(){const cfg=structuredClone(sourceConfig);cfg.filament_is_mixed=Array(6).fill('0');for(const key of Object.keys(cfg).filter(k=>k.startsWith('filament_mixed_')))cfg[key]=Array(6).fill(key==='filament_mixed_gradient'||key==='filament_mixed_gradient_per_part'?'0':'');return cfg;}
 function emptyZip(){const a=new Uint8Array(22);new DataView(a.buffer).setUint32(0,0x06054b50,true);return new Zip(a);}
 const root='<?xml version="1.0"?><model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06"><metadata name="Application">BambuStudio-test</metadata><resources><object id="2" type="model"><components><component p:path="/3D/Objects/one.model" objectid="1" transform="1 0 0 0 1 0 0 0 1 0 0 0"/></components></object></resources><build><item objectid="2" transform="1 0 0 0 1 0 0 0 1 100 100 0"/></build></model>';
 const settings='<config><object id="2"><metadata key="extruder" value="1"/><part id="1" subtype="normal_part"><metadata key="extruder" value="1"/></part></object><plate><metadata key="plater_id" value="1"/></plate><assemble/></config>';
@@ -26,9 +27,9 @@ async function fixture(paint,cfg=sourceConfig){const z=emptyZip();await z.set('3
 test('paint codec whole-face states only',()=>{for(let i=0;i<=64;i++)assert.equal(decodePaint(encodePaint(i)),i);assert.equal(decodePaint('0442'),null);assert.equal(decodePaint('3C'),6);assert.equal(encodePaint(19),'1FC');assert.equal(encodePaint(33),'0FFC');});
 test('map, resize variants and retain gradient semantics',async()=>{
  const src=await fixture(),s=await inspect(src),t=inspectProfile(profile),m=autoMap(s,t);
- assert.deepEqual(m,{1:2,2:1,3:3,4:4,5:5});
+ assert.deepEqual(m,{1:1,2:2,3:3,4:4,5:5});
  const r=configure(sourceConfig,profile,schema,m),d=r.config;
- assert.equal(d.filament_colour.length,8);assert.equal(d.filament_mixed_components[7],'4,5');assert.equal(d.filament_mixed_gradient_per_part[7],'1');
+ assert.equal(d.filament_colour.length,8);assert.deepEqual(d.filament_colour.slice(0,5),sourceConfig.filament_colour.slice(0,5));assert.deepEqual(d.filament_colour.slice(5,7),config.filament_colour.slice(5,7));assert.equal(d.filament_mixed_components[7],'4,5');assert.equal(d.filament_mixed_gradient_per_part[7],'1');
  assert.equal(d.flush_volumes_matrix.length,7*8*8);
  assert.equal(d.filament_self_index.length,d.nozzle_temperature.length);assert.equal(d.filament_self_index.at(-1),'8');
  assert.equal(d.machine_start_gcode,config.machine_start_gcode);
@@ -44,12 +45,12 @@ test('whole part fill becomes a part assignment, geometry and seam painting unch
 test('simple multicolour painting remaps without changing seam tags',async()=>{
  const src=await fixture(['4','8','3C','3C']),r=await convert(src,profile,schema,autoMap(await inspect(src),inspectProfile(profile)),{optimise:true});
  const out=new Zip(await r.blob.arrayBuffer());assert.equal(r.stats.optimised,0);
- assert.equal(await out.text('3D/Objects/one.model'),mesh(['8','4','5C','5C']));
+ assert.equal(await out.text('3D/Objects/one.model'),mesh(['4','8','5C','5C']));
 });
 test('subdivided colour painting retains split geometry and remaps leaf IDs',async()=>{
- const src=await fixture(['0442','3C','3C','3C']),r=await convert(src,profile,schema,autoMap(await inspect(src),inspectProfile(profile)),{optimise:true});
+ const src=await fixture(['03C42','3C','3C','3C']),r=await convert(src,profile,schema,autoMap(await inspect(src),inspectProfile(profile)),{optimise:true});
  const out=new Zip(await r.blob.arrayBuffer());
- assert.equal(await out.text('3D/Objects/one.model'),mesh(['0882','5C','5C','5C']));
+ assert.equal(await out.text('3D/Objects/one.model'),mesh(['05C42','5C','5C','5C']));
  assert.equal(r.stats.subdividedTriangles,1);assert.equal(r.stats.subdividedTrianglesRemapped,1);
  assert.equal(r.stats.paintedTrianglesRemapped,4);assert.equal(r.stats.optimised,0);
 });
@@ -96,7 +97,7 @@ test('optimisation-only retains source configuration and complex paint unchanged
  assert.match(await out2.text('Metadata/model_settings.config'),/<part[^>]*><metadata key="extruder" value="6"/);
 });
 test('incomplete mapping and duplicate destinations rejected',async()=>{
- const src=await fixture();await assert.rejects(()=>convert(src,profile,schema,{1:2}),/Choose a destination/);
+ const src=await fixture(undefined,solidConfig());await assert.rejects(()=>convert(src,profile,schema,{1:2}),/Choose a destination/);
  await assert.rejects(()=>convert(src,profile,schema,{1:2,2:2,3:3,4:4,5:5}),/different destination tools/);
 });
 
@@ -108,10 +109,10 @@ test('extended paint states remap to virtual slots 19 and 20 without losing subd
  const r=await convert(src,profile,schema,autoMap(s,inspectProfile(profile)),{optimise:true});
  const out=new Zip(await r.blob.arrayBuffer());
  assert.equal(r.config.filament_colour.length,20);assert.equal(r.mapping[17],19);assert.equal(r.mapping[18],20);
- assert.equal(await out.text('3D/Objects/one.model'),mesh(['1FC','81FC1','2FC','8']));
- assert.equal(r.stats.subdividedTrianglesRemapped,1);assert.equal(r.stats.paintedTrianglesRemapped,4);
+ assert.equal(await out.text('3D/Objects/one.model'),mesh(['1FC','41FC1','2FC','4']));
+ assert.equal(r.stats.subdividedTrianglesRemapped,1);assert.equal(r.stats.paintedTrianglesRemapped,3);
  assert.ok(r.warnings.some(w=>w.includes('slots up to 20')));
- assert.equal(inspectPaint('81FC1',20).leaves,2);
+ assert.equal(inspectPaint('41FC1',20).leaves,2);
 });
 test('extended paint codec handles multiple continuation nibbles and bounds',()=>{
  assert.equal(inspectPaint('EC',17,{17:19},19).code,'1FC');
@@ -119,4 +120,36 @@ test('extended paint codec handles multiple continuation nibbles and bounds',()=
  assert.equal(inspectPaint('2FC',20,{20:64},64).code,encodePaint(64));
  assert.throws(()=>inspectPaint('1FC',18),/missing source/);
  assert.throws(()=>inspectPaint('EC',17,{17:19},18),/destination paint range/);
+});
+
+
+test('mixed projects preserve source order even when an alternate map is supplied',async()=>{
+ const cfg=structuredClone(sourceConfig);cfg.filament_colour[2]='#FCE300';cfg.filament_colour[3]='#E24585';
+ cfg.filament_mixed_components[5]='4,3';cfg.filament_mixed_gradient_curve[5]='0.0000,0.9500|0.4500,0.9200|1.0000,0.0500';
+ const src=await fixture(['3C','4','8','3C'],cfg),s=await inspect(src),t=inspectProfile(profile);
+ assert.deepEqual(autoMap(s,t),{1:1,2:2,3:3,4:4,5:5});
+ assert.deepEqual(presetPlan(s,profile,{1:2,2:1,3:4,4:3,5:5}).map(p=>p.tool),[1,2,3,4,5]);
+ // A stale UI or API caller must not accidentally reverse tool order.
+ const r=await convert(src,profile,schema,{1:2,2:1,3:4,4:3,5:5});
+ assert.deepEqual(r.mapping,{1:1,2:2,3:3,4:4,5:5,6:8});
+ assert.deepEqual(r.config.filament_colour.slice(0,5),cfg.filament_colour.slice(0,5));
+ assert.equal(r.config.filament_mixed_components[7],'4,3');assert.equal(r.config.filament_mixed_gradient_curve[7],cfg.filament_mixed_gradient_curve[5]);
+ assert.equal(await new Zip(await r.blob.arrayBuffer()).text('3D/Objects/one.model'),mesh(['5C','4','8','5C']));
+});
+test('mixed source with interleaved virtual slots retains relative physical and mix order',async()=>{
+ const cfg=structuredClone(sourceConfig);for(const v of Object.values(cfg))if(Array.isArray(v))v.splice(1,0,v.pop());
+ cfg.filament_mixed_components[1]='6,5';
+ const src=await fixture(['8','3C','4','8'],cfg),s=await inspect(src),m=autoMap(s,inspectProfile(profile));
+ assert.deepEqual(m,{1:1,3:2,4:3,5:4,6:5});
+ const r=await convert(src,profile,schema,m);
+ assert.equal(r.config.filament_mixed_components[7],'5,4');assert.deepEqual(r.mapping,{1:1,2:8,3:2,4:3,5:4,6:5});
+ assert.equal(await new Zip(await r.blob.arrayBuffer()).text('3D/Objects/one.model'),mesh(['5C','2C','4','5C']));
+});
+test('solid projects default to colour matching and honour manual paint remapping',async()=>{
+ const cfg=solidConfig(),src=await fixture(['4','8','0442','3C'],cfg),s=await inspect(src),t=inspectProfile(profile);
+ assert.deepEqual(autoMap(s,t),{1:2,2:1,3:3,4:4,5:5,6:6});
+ const r=await convert(src,profile,schema,{1:2,2:1,3:3,4:4,5:5,6:7});
+ assert.deepEqual(r.mapping,{1:2,2:1,3:3,4:4,5:5,6:7});
+ assert.equal(await new Zip(await r.blob.arrayBuffer()).text('3D/Objects/one.model'),mesh(['8','4','0882','4C']));
+ assert.equal(r.config.filament_colour[6],cfg.filament_colour[5]);assert.equal(r.config.filament_colour[5],config.filament_colour[5]);
 });

@@ -1,5 +1,5 @@
 import {Zip} from './zip.mjs';
-export const VERSION='0.2.1';
+export const VERSION='0.2.2';
 const MAX_SLOTS=64;
 const PROJECT='Metadata/project_settings.config', MODEL='Metadata/model_settings.config', ROOT='3D/3dmodel.model';
 const MIX=['filament_is_mixed','filament_mixed_components','filament_mixed_gradient','filament_mixed_gradient_curve','filament_mixed_gradient_per_part','filament_mixed_gradient_range','filament_mixed_sublayer_ratios'];
@@ -62,6 +62,12 @@ export async function profileFrom3mf(data){
 }
 export function autoMap(source,target){
   const used=new Set(), result={};
+  // Mixed sublayer appearance can depend on physical tool order. Compact source
+  // physical slots in their original relative order, before destination mixes.
+  if(source.mixed.length){
+    for(let i=0;i<Math.min(source.physical.length,target.physical.length);i++)result[source.physical[i].id]=target.physical[i].id;
+    return result;
+  }
   // Preserve known loaded colours where possible; other colours use a free tool.
   for(const p of source.physical){
     const matches=target.physical.filter(t=>t.colour.toUpperCase()===p.colour.toUpperCase()&&t.type===p.type&&!used.has(t.id));
@@ -102,10 +108,10 @@ function pickPreset(p,entries,preferredTool){
   return {...e,kind:exact.includes(e)?'Exact preset':'Generic fallback'};
 }
 export function presetPlan(source,profile,toolMap){
-  const entries=catalog(profile);
+  const entries=catalog(profile),effectiveMap=source.mixed.length?autoMap(source,targetProject(profile)):toolMap;
   return source.physical.map(p=>{
-    const x=pickPreset(p,entries,Number(toolMap[p.id]));
-    return {source:p.id,tool:toolMap[p.id]??null,colour:p.colour,type:p.type,sourcePreset:p.name,preset:x?.item.name??null,kind:x?.kind??'Unavailable'};
+    const x=pickPreset(p,entries,Number(effectiveMap[p.id]));
+    return {source:p.id,tool:effectiveMap[p.id]??null,colour:p.colour,type:p.type,sourcePreset:p.name,preset:x?.item.name??null,kind:x?.kind??'Unavailable'};
   });
 }
 export function configure(src,profile,schema,map){
@@ -114,8 +120,10 @@ export function configure(src,profile,schema,map){
   const oldIds=[],variantRows=[],mapping={},used=new Set(),presets=[],warnings=[],entries=catalog(profile),presetMatches=[];
   const slots=t.physical.map(item=>({profile,item}));
   assert(s.physical.length<=P,'Source has '+s.physical.length+' physical filaments; M1D supports seven.');
+  // Enforce this at export, not just in the browser controls.
+  const physicalMap=m?autoMap(s,t):map;
   for(const p of s.physical){
-    const k=Number(map[p.id]),target=t.physical.find(x=>x.id===k);
+    const k=Number(physicalMap[p.id]),target=t.physical.find(x=>x.id===k);
     assert(target,'Choose a destination for source filament '+p.id);
     assert(!used.has(k),'Source physical filaments must map to different destination tools.');
     const selected=pickPreset(p,entries,k);
@@ -200,7 +208,7 @@ export function configure(src,profile,schema,map){
       const preset=copy(example);preset.name=name;preset.filament_settings_id=[name];preset.inherits='';preset.from='project';presets.push(preset);
     }else warnings.push('No separate native preset for virtual slot '+(i+1)+'; embedded project settings will be used.');
   }
-  if(s.physical.some(p=>t.physical.find(x=>x.id===mapping[p.id])?.colour.toUpperCase()!==p.colour.toUpperCase()))warnings.push('Source colours assigned to new tool slots. Load the indicated spools and review flushing volumes.');
+  if(s.physical.some(p=>t.physical.find(x=>x.id===mapping[p.id])?.colour.toUpperCase()!==p.colour.toUpperCase()))warnings.push('Source colours differ from the destination template. Match the loaded spools or use supported printer filament mapping at print time. Review flushing volumes.');
   if(m)d.enable_mixed_color_sublayer='1';
   d.post_process=[];
   for(const k of Object.keys(d))if(/print_host|printhost|password|api_key|apikey|serial_number|access_code|device_id|user_id|username|token|webui|certificate/i.test(k))delete d[k];
@@ -380,7 +388,7 @@ export async function convert(data,profile,schema,selection,options={},progress=
     });
     docs.set(path,revised);
   }
-  if(!optimiseOnly&&maxDestinationPaint>17)warnings.push('Extended surface paint uses destination slots up to '+maxDestinationPaint+'. Encoding follows modern Bambu Studio; support above slot 17 in the installed M1D slicer is not yet verified. Check all painted colours in the native slicer before printing.');
+  if(!optimiseOnly&&maxDestinationPaint>17)warnings.push('Extended surface paint uses destination slots up to '+maxDestinationPaint+'. '+(maxDestinationPaint<=23?'Slots up to 23 have worked in an M1D slice-preview test.':'Slots above 23 have not yet been verified in the M1D slicer.')+' Check all painted colours in your slicer before printing.');
   let placement=null;
   if(!optimiseOnly){
   progress('Checking placement and destination settings…');

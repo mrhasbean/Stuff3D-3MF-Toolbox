@@ -1,4 +1,4 @@
-import {inspect,inspectProfile,profileFrom3mf,autoMap,presetPlan} from './converter.mjs?v=0.2.1';
+import {inspect,inspectProfile,profileFrom3mf,autoMap,presetPlan} from './converter.mjs?v=0.2.2';
 const $=id=>document.getElementById(id);
 let sourceFile,source,profile,target,schema,builtin,selection={},worker,output,outputName,busy=false,revision=0,targetRevision=0;
 function element(tag,text,cls){const x=document.createElement(tag);if(text!==undefined)x.textContent=text;if(cls)x.className=cls;return x;}
@@ -6,7 +6,8 @@ function metric(parent,label,value){const x=element('div',undefined,'metric');x.
 function status(message,error=false){$('progress').textContent=message;$('progress').classList.toggle('error',error);}
 function clearOutput(){output=null;$('result').hidden=true;$('download').hidden=true;}
 const only=()=>$('destination').value==='optimise';
-function currentPlan(){return source&&profile&&!only()?presetPlan(source,profile,selection):[];}
+const hasMixes=()=>Boolean(source?.mixed.length);
+function currentPlan(){return source&&profile&&target&&!only()?presetPlan(source,profile,selection):[];}
 function summary(){
   const box=$('summary');box.replaceChildren();
   const row=(label,value)=>{const x=element('div');x.append(element('span',label),element('strong',String(value)));box.append(x);};
@@ -14,31 +15,42 @@ function summary(){
     row('Source',source.printer);
     row('Destination',only()?source.printer+' (unchanged)':target?.printer??'Select profile');
     row('Virtual mixes',source.mixed.length);
-    if(!only())row('Physical tools mapped',Object.values(selection).filter(Boolean).length+' / '+source.physical.length);
+    if(!only()){row('Physical tools mapped',Object.values(selection).filter(Boolean).length+' / '+source.physical.length);if(hasMixes())row('Filament order','Source order preserved');}
   }else box.append(element('span','Awaiting source project','muted'));
   const ids=source?.physical.map(p=>Number(selection[p.id]))??[];
   const missing=currentPlan().filter(p=>!p.preset);
-  $('preset-error').hidden=!missing.length;
-  $('preset-error').textContent=missing.length?'No verified destination preset for '+[...new Set(missing.map(p=>p.type))].join(', ')+'. Import a native M1D project with the equivalent generic or branded preset.':'';
-  $('convert').disabled=busy||!source||(only()?!$('optimise').checked:(!target||!schema||ids.some(id=>!id)||new Set(ids).size!==ids.length||missing.length>0));
+  const overCapacity=Boolean(source&&target&&source.physical.length>target.physical.length);
+  $('preset-error').hidden=!missing.length&&!overCapacity;
+  $('preset-error').textContent=overCapacity?'This project needs '+source.physical.length+' physical filaments; the destination supports '+target.physical.length+'.':missing.length?'No verified destination preset for '+[...new Set(missing.map(p=>p.type))].join(', ')+'. Import a native M1D project with the equivalent generic or branded preset.':'';
+  $('convert').disabled=busy||!source||(only()?!$('optimise').checked:(!target||!schema||overCapacity||ids.some(id=>!id)||new Set(ids).size!==ids.length||missing.length>0));
   $('convert').firstChild.textContent=only()?'Optimise & download ':'Convert & download ';
 }
 function renderMaps(){
   const panel=$('mapping-content'),body=$('mapping');body.replaceChildren();$('mixes').replaceChildren();
   $('mapping-panel').hidden=only();
+  $('mapping-title').textContent=hasMixes()?'Filament summary':'Filament mapping';
+  $('mapping-policy').hidden=!hasMixes();
+  $('mapping-policy').textContent=hasMixes()?'Mixed filaments detected. Source filament order is preserved automatically to protect gradient appearance. Unused physical tools retain the destination template colours.':'';
   panel.hidden=!source||!target||only();$('mapping-empty').hidden=!!(source&&target);
   if(!source||!target||only()){summary();return;}
   const plan=currentPlan();
   for(const p of source.physical){
     const tr=element('tr'),td=element('td'),slot=element('div',undefined,'slot'),swatch=element('span',undefined,'swatch');swatch.style.background=p.colour;
     const label=element('span','Slot '+p.id);label.append(element('small',p.colour+' · '+p.type));if(p.name)label.append(element('small',p.name));slot.append(swatch,label);td.append(slot);
-    const arr=element('td','→'),dest=element('td'),select=element('select');
-    select.setAttribute('aria-label','Destination tool for source slot '+p.id);
-    const blank=element('option','Choose tool…');blank.value='';select.append(blank);
-    for(const t of target.physical){const o=element('option','Tool '+t.id+' (template '+t.colour+')');o.value=t.id;select.append(o);}
-    select.value=selection[p.id]??'';select.addEventListener('change',()=>{selection[p.id]=Number(select.value)||undefined;clearOutput();renderMaps();status('');});
+    const arr=element('td','→'),dest=element('td');
+    if(hasMixes()){
+      const tool=selection[p.id];
+      dest.append(element('strong',tool?'Tool '+tool+' (T'+(tool-1)+')':'No available tool','fixed-tool'));
+    }else{
+      const select=element('select');
+      select.setAttribute('aria-label','Destination tool for source slot '+p.id);
+      const blank=element('option','Choose tool…');blank.value='';select.append(blank);
+      for(const t of target.physical){const o=element('option','Tool '+t.id+' (template '+t.colour+')');o.value=t.id;select.append(o);}
+      select.value=selection[p.id]??'';select.addEventListener('change',()=>{selection[p.id]=Number(select.value)||undefined;clearOutput();renderMaps();status('');});
+      dest.append(select);
+    }
     const chosen=plan.find(x=>x.source===p.id);
-    dest.append(select,element('div',chosen?.preset??'No compatible preset','preset-name'),element('small',chosen?.kind??'','preset-kind'+(!chosen?.preset?' missing':'')));tr.append(td,arr,dest);body.append(tr);
+    dest.append(element('div',chosen?.preset??'No compatible preset','preset-name'),element('small',chosen?.kind??'','preset-kind'+(!chosen?.preset?' missing':'')));tr.append(td,arr,dest);body.append(tr);
   }
   renderMixes();summary();
 }
@@ -59,7 +71,7 @@ function renderTarget(){
 }
 async function openSource(file){
   if(!file||busy)return;const token=++revision;source=null;sourceFile=null;clearOutput();$('source-info').hidden=true;
-  $('source-label').textContent=file.name;$('source-sub').textContent='Reading project…';status('Reading source project…');summary();
+  $('source-label').textContent=file.name;$('source-sub').textContent='Reading project…';status('Reading source project…');mapNew();
   try{
     const value=await inspect(await file.arrayBuffer());if(token!==revision)return;
     sourceFile=file;source=value;$('source-sub').textContent=(file.size/1048576).toFixed(1)+' MiB · '+value.printer;
@@ -97,7 +109,7 @@ $('download').addEventListener('click',download);
 $('convert').addEventListener('click',()=>{
   if(busy||!sourceFile||(!only()&&!target))return;clearOutput();setBusy(true);status('Starting local conversion…');
   try{
-    worker=new Worker(new URL('./worker.mjs?v=0.2.1',import.meta.url),{type:'module'});
+    worker=new Worker(new URL('./worker.mjs?v=0.2.2',import.meta.url),{type:'module'});
     const stop=()=>{worker?.terminate();worker=null;setBusy(false);};
     worker.onerror=e=>{stop();status(e.message||'Conversion worker failed.',true);};
     worker.onmessage=({data})=>{
