@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {inspect,inspectProfile,autoMap,configure,convert,decodePaint,encodePaint} from '../converter.mjs';
+import {inspect,inspectProfile,autoMap,configure,convert,decodePaint,encodePaint,inspectPaint,presetPlan} from '../converter.mjs';
 import {Zip} from '../zip.mjs';
 const json=async p=>JSON.parse(await readFile(new URL(p,import.meta.url),'utf8'));
 const config=await json('../profiles/m1d.json'),schema=await json('../profiles/m1d-schema.json'),mixedPreset=await json('../profiles/mixed-pla.json'),profile={config,mixedPreset};
@@ -46,8 +46,54 @@ test('simple multicolour painting remaps without changing seam tags',async()=>{
  const out=new Zip(await r.blob.arrayBuffer());assert.equal(r.stats.optimised,0);
  assert.equal(await out.text('3D/Objects/one.model'),mesh(['8','4','5C','5C']));
 });
-test('complex paint refuses unsafe slot remapping',async()=>{
- const src=await fixture(['0442','3C','3C','3C']);await assert.rejects(()=>convert(src,profile,schema,{1:2,2:1,3:3,4:4,5:5}),/Subdivided/);
+test('subdivided colour painting retains split geometry and remaps leaf IDs',async()=>{
+ const src=await fixture(['0442','3C','3C','3C']),r=await convert(src,profile,schema,autoMap(await inspect(src),inspectProfile(profile)),{optimise:true});
+ const out=new Zip(await r.blob.arrayBuffer());
+ assert.equal(await out.text('3D/Objects/one.model'),mesh(['0882','5C','5C','5C']));
+ assert.equal(r.stats.subdividedTriangles,1);assert.equal(r.stats.subdividedTrianglesRemapped,1);
+ assert.equal(r.stats.paintedTrianglesRemapped,4);assert.equal(r.stats.optimised,0);
+});
+test('nested subdivisions and escaped colour leaves, zero remains inherit',()=>{
+ // Traversal: split 1, split 2, states 0, 1, 6; state 2.
+ const code='83C4021',out=inspectPaint(code,6,{1:2,2:1,3:3,4:4,5:5,6:8});
+ assert.equal(out.code,'45C8021');assert.equal(out.leaves,4);assert.equal(out.split,true);assert.equal(out.uniform,null);
+ assert.equal(inspectPaint('44443',6).uniform,1);
+});
+test('all subdivided leaves share one effective colour',async()=>{
+ const src=await fixture(['3C3C1','3C3C1','3C3C1','3C3C1']),r=await convert(src,profile,schema,autoMap(await inspect(src),inspectProfile(profile)),{optimise:true});
+ const out=new Zip(await r.blob.arrayBuffer());assert.equal(r.stats.optimised,1);assert.equal(r.stats.paintedTrianglesRemoved,4);assert.equal(await out.text('3D/Objects/one.model'),mesh([null,null,null,null]));
+});
+test('malformed paint streams, missing slots and unverified output states fail',()=>{
+ assert.throws(()=>inspectPaint('1',6),/Truncated/);assert.throws(()=>inspectPaint('44',6),/Trailing/);
+ assert.throws(()=>inspectPaint('EC',6),/missing source/);assert.throws(()=>inspectPaint('3C',6,{6:18}),/verified paint range/);
+ // Extended original states can be transferred to a verified destination state.
+ assert.equal(inspectPaint('0FC',20,{18:7}).code,'4C');
+});
+test('recognised material gets verified generic fallback; exact brand wins',async()=>{
+ const cfg=structuredClone(sourceConfig);cfg.filament_settings_id=['Random Brand PLA @BBL','eSUN PLA+ @BBL','Bambu PLA Basic @BBL','Another PLA','Generic PLA @BBL','PLA'];
+ cfg.filament_colour[0]='#ABCDEF';
+ const src=await fixture(undefined,cfg),s=await inspect(src),t=inspectProfile(profile),map=autoMap(s,t);
+ assert.equal(Object.keys(map).length,5);assert.equal(new Set(Object.values(map)).size,5);
+ const plan=presetPlan(s,profile,map);assert.equal(plan[0].preset,'Generic PLA @System');assert.equal(plan[0].kind,'Generic fallback');
+ assert.equal(plan[1].preset,'eSUN PLA+ @System');assert.equal(plan[1].kind,'Exact preset');assert.equal(plan[2].preset,'Bambu PLA Basic @System');
+ const r=configure(cfg,profile,schema,map);
+ assert.equal(r.config.filament_colour[map[1]-1],'#ABCDEF');
+ assert.equal(r.config.filament_settings_id[map[1]-1],'Generic PLA @System');
+ const genericIndex=config.filament_self_index.indexOf('2'),outIndex=r.config.filament_self_index.indexOf(String(map[1]));
+ assert.equal(r.config.nozzle_temperature[outIndex],config.nozzle_temperature[genericIndex]);
+ assert.equal(r.config.filament_flow_ratio[outIndex],config.filament_flow_ratio[genericIndex]);
+ cfg.filament_type[0]='PETG';assert.throws(()=>configure(cfg,profile,schema,map),/No verified native preset for PETG/);
+});
+test('optimisation-only retains source configuration and complex paint unchanged',async()=>{
+ const src=await fixture(['0442','3C','3C','3C']),r=await convert(src,null,null,{}, {mode:'optimise',optimise:true,centre:true});
+ const out=new Zip(await r.blob.arrayBuffer()),before=new Zip(src);
+ assert.equal(await out.text('Metadata/project_settings.config'),await before.text('Metadata/project_settings.config'));
+ assert.equal(await out.text('3D/3dmodel.model'),await before.text('3D/3dmodel.model'));
+ assert.equal(await out.text('3D/Objects/one.model'),await before.text('3D/Objects/one.model'));
+ assert.equal(out.has('Metadata/plate_1.gcode'),false);
+ const fill=await fixture(),r2=await convert(fill,null,null,{}, {mode:'optimise'}),out2=new Zip(await r2.blob.arrayBuffer());
+ assert.equal(await out2.text('3D/Objects/one.model'),mesh([null,null,null,null]));
+ assert.match(await out2.text('Metadata/model_settings.config'),/<part[^>]*><metadata key="extruder" value="6"/);
 });
 test('incomplete mapping and duplicate destinations rejected',async()=>{
  const src=await fixture();await assert.rejects(()=>convert(src,profile,schema,{1:2}),/Choose a destination/);
