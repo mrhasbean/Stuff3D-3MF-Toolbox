@@ -1,4 +1,4 @@
-import {inspect,inspectProfile,profileFrom3mf,autoMap,presetPlan} from './converter.mjs?v=0.2.0';
+import {inspect,inspectProfile,profileFrom3mf,autoMap,presetPlan} from './converter.mjs?v=0.2.1';
 const $=id=>document.getElementById(id);
 let sourceFile,source,profile,target,schema,builtin,selection={},worker,output,outputName,busy=false,revision=0,targetRevision=0;
 function element(tag,text,cls){const x=document.createElement(tag);if(text!==undefined)x.textContent=text;if(cls)x.className=cls;return x;}
@@ -97,7 +97,7 @@ $('download').addEventListener('click',download);
 $('convert').addEventListener('click',()=>{
   if(busy||!sourceFile||(!only()&&!target))return;clearOutput();setBusy(true);status('Starting local conversion…');
   try{
-    worker=new Worker(new URL('./worker.mjs?v=0.2.0',import.meta.url),{type:'module'});
+    worker=new Worker(new URL('./worker.mjs?v=0.2.1',import.meta.url),{type:'module'});
     const stop=()=>{worker?.terminate();worker=null;setBusy(false);};
     worker.onerror=e=>{stop();status(e.message||'Conversion worker failed.',true);};
     worker.onmessage=({data})=>{

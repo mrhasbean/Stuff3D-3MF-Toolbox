@@ -23,7 +23,7 @@ const root='<?xml version="1.0"?><model unit="millimeter" xmlns="http://schemas.
 const settings='<config><object id="2"><metadata key="extruder" value="1"/><part id="1" subtype="normal_part"><metadata key="extruder" value="1"/></part></object><plate><metadata key="plater_id" value="1"/></plate><assemble/></config>';
 const mesh=(paint=['3C','3C','3C','3C'])=>'<model unit="millimeter"><resources><object id="1"><mesh><vertices><vertex x="0" y="0" z="0"/><vertex x="10" y="0" z="0"/><vertex x="0" y="10" z="0"/><vertex x="0" y="0" z="10"/></vertices><triangles>'+[[0,2,1],[0,1,3],[1,2,3],[2,0,3]].map((v,i)=>'<triangle v1="'+v[0]+'" v2="'+v[1]+'" v3="'+v[2]+'" paint_seam="4"'+(paint[i]?' paint_color="'+paint[i]+'"':'')+'/>').join('')+'</triangles></mesh></object></resources></model>';
 async function fixture(paint,cfg=sourceConfig){const z=emptyZip();await z.set('3D/3dmodel.model',root);await z.set('3D/Objects/one.model',mesh(paint));await z.set('Metadata/model_settings.config',settings);await z.set('Metadata/project_settings.config',JSON.stringify(cfg));await z.set('Metadata/plate_1.gcode','OLD GCODE');return z.blob().arrayBuffer();}
-test('paint codec whole-face states only',()=>{for(let i=0;i<=17;i++)assert.equal(decodePaint(encodePaint(i)),i);assert.equal(decodePaint('0442'),null);assert.equal(decodePaint('3C'),6);});
+test('paint codec whole-face states only',()=>{for(let i=0;i<=64;i++)assert.equal(decodePaint(encodePaint(i)),i);assert.equal(decodePaint('0442'),null);assert.equal(decodePaint('3C'),6);assert.equal(encodePaint(19),'1FC');assert.equal(encodePaint(33),'0FFC');});
 test('map, resize variants and retain gradient semantics',async()=>{
  const src=await fixture(),s=await inspect(src),t=inspectProfile(profile),m=autoMap(s,t);
  assert.deepEqual(m,{1:2,2:1,3:3,4:4,5:5});
@@ -63,10 +63,10 @@ test('all subdivided leaves share one effective colour',async()=>{
  const src=await fixture(['3C3C1','3C3C1','3C3C1','3C3C1']),r=await convert(src,profile,schema,autoMap(await inspect(src),inspectProfile(profile)),{optimise:true});
  const out=new Zip(await r.blob.arrayBuffer());assert.equal(r.stats.optimised,1);assert.equal(r.stats.paintedTrianglesRemoved,4);assert.equal(await out.text('3D/Objects/one.model'),mesh([null,null,null,null]));
 });
-test('malformed paint streams, missing slots and unverified output states fail',()=>{
+test('malformed paint streams, missing slots and out-of-range output states fail',()=>{
  assert.throws(()=>inspectPaint('1',6),/Truncated/);assert.throws(()=>inspectPaint('44',6),/Trailing/);
- assert.throws(()=>inspectPaint('EC',6),/missing source/);assert.throws(()=>inspectPaint('3C',6,{6:18}),/verified paint range/);
- // Extended original states can be transferred to a verified destination state.
+ assert.throws(()=>inspectPaint('EC',6),/missing source/);assert.throws(()=>inspectPaint('3C',6,{6:18},17),/destination paint range/);
+ // Extended original states can be transferred to other destination states.
  assert.equal(inspectPaint('0FC',20,{18:7}).code,'4C');
 });
 test('recognised material gets verified generic fallback; exact brand wins',async()=>{
@@ -98,4 +98,25 @@ test('optimisation-only retains source configuration and complex paint unchanged
 test('incomplete mapping and duplicate destinations rejected',async()=>{
  const src=await fixture();await assert.rejects(()=>convert(src,profile,schema,{1:2}),/Choose a destination/);
  await assert.rejects(()=>convert(src,profile,schema,{1:2,2:2,3:3,4:4,5:5}),/different destination tools/);
+});
+
+test('extended paint states remap to virtual slots 19 and 20 without losing subdivisions',async()=>{
+ const cfg=structuredClone(sourceConfig);
+ for(let j=0;j<12;j++)for(const [k,v] of Object.entries(cfg))if(Array.isArray(v))v.push(v[5]);
+ const src=await fixture(['EC','4EC1','0FC','4'],cfg),s=await inspect(src);
+ assert.equal(s.n,18);
+ const r=await convert(src,profile,schema,autoMap(s,inspectProfile(profile)),{optimise:true});
+ const out=new Zip(await r.blob.arrayBuffer());
+ assert.equal(r.config.filament_colour.length,20);assert.equal(r.mapping[17],19);assert.equal(r.mapping[18],20);
+ assert.equal(await out.text('3D/Objects/one.model'),mesh(['1FC','81FC1','2FC','8']));
+ assert.equal(r.stats.subdividedTrianglesRemapped,1);assert.equal(r.stats.paintedTrianglesRemapped,4);
+ assert.ok(r.warnings.some(w=>w.includes('slots up to 20')));
+ assert.equal(inspectPaint('81FC1',20).leaves,2);
+});
+test('extended paint codec handles multiple continuation nibbles and bounds',()=>{
+ assert.equal(inspectPaint('EC',17,{17:19},19).code,'1FC');
+ assert.equal(inspectPaint('4EC1',17,{1:2,17:33},33).code,'80FFC1');
+ assert.equal(inspectPaint('2FC',20,{20:64},64).code,encodePaint(64));
+ assert.throws(()=>inspectPaint('1FC',18),/missing source/);
+ assert.throws(()=>inspectPaint('EC',17,{17:19},18),/destination paint range/);
 });

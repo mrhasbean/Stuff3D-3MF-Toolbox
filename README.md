@@ -2,7 +2,7 @@
 
 Browser-based 3MF conversion, mixed filament preservation and intelligent mesh optimisation.
 
-**v0.2.0 — painted-model preview.** This release targets the Sovol M1D (0.4 mm, native mixed-colour sublayers). It creates an unsliced project, **not print-ready G-code**. Inspect the resulting project in your own slicer before slicing or printing.
+**v0.2.1 — painted-model preview.** This release targets the Sovol M1D (0.4 mm, native mixed-colour sublayers). It creates an unsliced project, **not print-ready G-code**. Inspect the resulting project in your own slicer before slicing or printing.
 
 ## Use
 
@@ -31,7 +31,7 @@ The bundled reference uses the native M1D 0.01 mm minimum sublayer setting, seve
 
 - Early preview, not a production slicer. v0.1 was accepted by the native M1D slicer; v0.2 paint conversion and preset changes are tested structurally and still require native slice-preview validation.
 - Bambu/Orca project schema only, one plate when changing printers, millimetres, direct meshes/components, rectangular destination reach. Custom per-layer commands and layer configuration ranges are preserved in optimisation-only mode but rejected when changing printers. Material-resource triangles and ambiguous mesh references are rejected.
-- Source paint colour states up to 64 are decoded, including nested subdivisions. Retained destination surface painting is limited to verified states 1–17; larger mapped states are rejected rather than risking a corrupted import.
+- Source and destination paint colour states up to 64 are encoded using the current Bambu Studio extended-nibble format, including nested subdivisions. Destination slots above 17 are exported with an explicit warning: support in the installed M1D slicer remains to be verified. Check all painted colours in the native slicer.
 - Mixed filament resizes use native target slot/variant exemplars and destination flushing settings. The source display swatches are retained; actual printed colours depend on physical materials and the slicer's mixing implementation.
 - Bed clearance checks are conservative geometry bounds, not collision simulation or printability guarantees.
 - No mesh simplification yet. Planned choices: None, High quality, Balanced, Aggressive, with protected paint boundaries and seam data.

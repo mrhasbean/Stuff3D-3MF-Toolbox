@@ -1,5 +1,6 @@
 import {Zip} from './zip.mjs';
-export const VERSION='0.2.0';
+export const VERSION='0.2.1';
+const MAX_SLOTS=64;
 const PROJECT='Metadata/project_settings.config', MODEL='Metadata/model_settings.config', ROOT='3D/3dmodel.model';
 const MIX=['filament_is_mixed','filament_mixed_components','filament_mixed_gradient','filament_mixed_gradient_curve','filament_mixed_gradient_per_part','filament_mixed_gradient_range','filament_mixed_sublayer_ratios'];
 const assert=(condition,message)=>{if(!condition)throw Error(message);};
@@ -31,7 +32,7 @@ function setMeta(container,key,value,insert=true){
 }
 function sourceProject(cfg){
   assert(cfg&&typeof cfg==='object'&&Array.isArray(cfg.filament_colour)&&cfg.filament_colour.length>0,'No supported slicer filament configuration.');
-  const n=cfg.filament_colour.length;assert(n<=64,'More than 64 filament slots unsupported.');
+  const n=cfg.filament_colour.length;assert(n<=MAX_SLOTS,'More than '+MAX_SLOTS+' filament slots unsupported.');
   assert(Array.isArray(cfg.filament_type)&&cfg.filament_type.length===n,'Invalid filament types.');
   const flags=cfg.filament_is_mixed??Array(n).fill('0');
   assert(flags.length===n&&flags.every(x=>['0','1'].includes(String(x))),'Invalid mixed filament flags.');
@@ -109,6 +110,7 @@ export function presetPlan(source,profile,toolMap){
 }
 export function configure(src,profile,schema,map){
   const s=sourceProject(src),t=targetProject(profile),d=copy(profile.config),n=t.n,P=t.physical.length,m=s.mixed.length,outN=P+m;
+  assert(outN<=MAX_SLOTS,'Destination would contain '+outN+' slots; this release supports up to '+MAX_SLOTS+'.');
   const oldIds=[],variantRows=[],mapping={},used=new Set(),presets=[],warnings=[],entries=catalog(profile),presetMatches=[];
   const slots=t.physical.map(item=>({profile,item}));
   assert(s.physical.length<=P,'Source has '+s.physical.length+' physical filaments; M1D supports seven.');
@@ -212,24 +214,25 @@ export function decodePaint(code){
   if(code===undefined||code===''||code==='0')return 0;
   const s=code.toUpperCase();
   if(s==='4')return 1;if(s==='8')return 2;
-  if(/^[0-9A-E]C$/.test(s))return parseInt(s[0],16)+3;
+  const extended=/^([0-9A-E])(F*)C$/.exec(s);
+  if(extended)return parseInt(extended[1],16)+15*extended[2].length+3;
   return null;
 }
 export function encodePaint(id){
-  assert(Number.isInteger(id)&&id>=0&&id<=64,'Invalid paint colour state '+id);
+  assert(Number.isInteger(id)&&id>=0&&id<=MAX_SLOTS,'Invalid paint colour state '+id);
   if(id<3)return (id*4).toString(16).toUpperCase();
   const n=id-3;return (n%15).toString(16).toUpperCase()+'F'.repeat(Math.floor(n/15))+'C';
 }
-export function inspectPaint(code,sourceCount=64,map=null,targetMax=17){
+export function inspectPaint(code,sourceCount=MAX_SLOTS,map=null,targetMax=MAX_SLOTS){
   const s=code??'',simple=decodePaint(s);
   if(simple!==null){
     assert(simple<=sourceCount,'Paint references missing source filament '+simple);
     const id=map&&simple?Number(remap(simple,map)):simple;
-    assert(!map||id<=targetMax,'Destination painted slot '+id+' exceeds the verified paint range (1–'+targetMax+').');
-    return {uniform:simple,painted:simple>0,split:false,leaves:1,changed:id!==simple,code:id!==simple?encodePaint(id):s};
+    assert(!map||id<=targetMax,'Destination painted slot '+id+' exceeds the destination paint range (1–'+targetMax+').');
+    return {uniform:simple,painted:simple>0,split:false,leaves:1,maxState:id,changed:id!==simple,code:id!==simple?encodePaint(id):s};
   }
   assert(s.length<=1048576&&/^[0-9A-Fa-f]+$/.test(s),'Invalid or oversized triangle paint code.');
-  let pos=s.length-1,pending=1,uniform=null,painted=false,split=false,leaves=0,changed=false;
+  let pos=s.length-1,pending=1,uniform=null,painted=false,split=false,leaves=0,changed=false,maxState=0;
   const stream=map?[]:null;
   const next=()=>{assert(pos>=0,'Truncated triangle paint tree.');return parseInt(s[pos--],16);};
   while(pending>0){
@@ -242,20 +245,21 @@ export function inspectPaint(code,sourceCount=64,map=null,targetMax=17){
     let state=h>>2;
     if(state===3){
       let x=next(),extra=0;
-      while(x===15){extra+=15;assert(extra<=64,'Paint colour state exceeds supported source range.');x=next();}
+      while(x===15){extra+=15;assert(extra<=MAX_SLOTS,'Paint colour state exceeds supported source range.');x=next();}
       state=x+extra+3;
     }
     assert(state<=sourceCount,'Paint references missing source filament '+state);
     leaves++;painted||=state>0;
     if(uniform===null)uniform=state;else if(uniform!==state)uniform=-1;
+    const id=map&&state?Number(remap(state,map)):state;
+    maxState=Math.max(maxState,id);
     if(stream){
-      const id=state?Number(remap(state,map)):0;
-      assert(id<=targetMax,'Destination painted slot '+id+' exceeds the verified paint range (1–'+targetMax+').');
+      assert(id<=targetMax,'Destination painted slot '+id+' exceeds the destination paint range (1–'+targetMax+').');
       changed||=id!==state;stream.push(...encodePaint(id).split('').reverse());
     }
   }
   assert(pos===-1,'Trailing data in triangle paint tree.');
-  return {uniform:uniform>=0?uniform:null,painted,split,leaves,changed,code:changed&&stream?stream.reverse().join(''):s};
+  return {uniform:uniform>=0?uniform:null,painted,split,leaves,maxState,changed,code:changed&&stream?stream.reverse().join(''):s};
 }
 const identity=[1,0,0,0,1,0,0,0,1,0,0,0];
 function transform(s){if(s===undefined)return identity;const a=s.trim().split(/\s+/).map(Number);assert(a.length===12&&a.every(Number.isFinite),'Invalid 3MF transform');return a;}
@@ -303,6 +307,7 @@ export async function convert(data,profile,schema,selection,options={},progress=
   const identitySlots=Object.fromEntries(Array.from({length:source.n},(_,i)=>[i+1,i+1]));
   const result=optimiseOnly?{config:src,mapping:identitySlots,warnings:[],presets:[],presetMatches:[]}:configure(src,profile,schema,selection),{config,mapping,warnings}=result;
   const paintCache=new Map(),remappedPaint=new Map();
+  let maxDestinationPaint=0;
   const optimise=options.optimise!==false;
   for(const path of zip.names()){
     if(!optimiseOnly&&/(?:custom_gcode|layer_config_ranges|layer_height_profile)/i.test(path))throw Error('Project contains per-layer settings/custom commands. The converter will not silently discard or transplant them: '+path);
@@ -365,7 +370,8 @@ export async function convert(data,profile,schema,selection,options={},progress=
         const code=attrs(tag).paint_color??'';
         if(!code||code==='0')return tag;
         let info=remappedPaint.get(code);
-        if(!info){info=inspectPaint(code,source.n,mapping,17);if(remappedPaint.size<100000)remappedPaint.set(code,info);}
+        if(!info){info=inspectPaint(code,source.n,mapping,config.filament_colour.length);if(remappedPaint.size<100000)remappedPaint.set(code,info);}
+        maxDestinationPaint=Math.max(maxDestinationPaint,info.maxState);
         if(!info.changed)return tag;
         stat.paintedTrianglesRemapped++;
         if(info.split)stat.subdividedTrianglesRemapped++;
@@ -374,6 +380,7 @@ export async function convert(data,profile,schema,selection,options={},progress=
     });
     docs.set(path,revised);
   }
+  if(!optimiseOnly&&maxDestinationPaint>17)warnings.push('Extended surface paint uses destination slots up to '+maxDestinationPaint+'. Encoding follows modern Bambu Studio; support above slot 17 in the installed M1D slicer is not yet verified. Check all painted colours in the native slicer before printing.');
   let placement=null;
   if(!optimiseOnly){
   progress('Checking placement and destination settings…');

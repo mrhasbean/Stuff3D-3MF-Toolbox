@@ -1,4 +1,4 @@
-import {convert} from './converter.mjs?v=0.2.0';
+import {convert} from './converter.mjs?v=0.2.1';
 self.onmessage=async ({data})=>{
   try{
     const {source,profile,schema,map,options}=data;
